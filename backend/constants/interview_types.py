@@ -1,0 +1,38 @@
+INTERVIEW_TYPES = {
+    "hr": {
+        "interviewer": "Priya",
+        "style": "warm, conversational",
+        "min_turns": 5,
+        "max_turns": 10,
+        "wrap_at": 10,
+        "focus": "projects, teamwork, goals, discipline",
+        "color": "purple",
+    },
+    "technical": {
+        "interviewer": "Arjun",
+        "style": "precise, probing",
+        "min_turns": 7,
+        "max_turns": 14,
+        "wrap_at": 14,
+        "focus": "skills deep-dive, architecture, trade-offs",
+        "color": "blue",
+    },
+    "verbal": {
+        "interviewer": "Meera",
+        "style": "encouraging, clarity-focused",
+        "min_turns": 4,
+        "max_turns": 8,
+        "wrap_at": 8,
+        "focus": "articulation, structure, confidence",
+        "color": "teal",
+    },
+    "mixed": {
+        "interviewer": "Rahul",
+        "style": "balanced",
+        "min_turns": 7,
+        "max_turns": 12,
+        "wrap_at": 12,
+        "focus": "half HR, half technical",
+        "color": "amber",
+    },
+}

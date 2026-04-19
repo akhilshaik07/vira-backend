@@ -1,0 +1,72 @@
+const Testimonials = () => {
+  const [active, setActive] = useState(0)
+  useEffect(() => {
+    const id = setInterval(() => setActive((p) => (p + 1) % testimonials.length), 5000)
+    return () => clearInterval(id)
+  }, [])
+
+  return (
+    <section id="testimonials" className="relative z-10 px-6 py-24 lg:px-12">
+      <div className="mx-auto max-w-4xl text-center">
+        <p className="text-sm uppercase tracking-[0.2em] text-white/60">What Users</p>
+        <div className="mx-auto my-3 h-[2px] w-16 bg-gradient-to-r from-purple-500 to-pink-500" />
+        <h2 className="text-[clamp(2.5rem,6vw,4rem)] font-extrabold bg-gradient-to-br from-white to-purple-200 bg-clip-text text-transparent">Say</h2>
+        <p className="mt-3 text-base text-white/60">Join thousands who transformed their interview skills</p>
+      </div>
+
+      <div className="relative mx-auto mt-10 min-h-[340px] max-w-3xl">
+        {testimonials.map((item, idx) => {
+          const position = (idx - active + testimonials.length) % testimonials.length
+          return (
+            <div
+              key={item.name}
+              className="absolute inset-0 rounded-2xl border border-white/10 bg-gradient-to-br from-purple-500/10 to-pink-500/5 p-10 text-center shadow-2xl backdrop-blur"
+              style={{
+                zIndex: testimonials.length - position,
+                transform: `translateY(${position * 18}px) scale(${1 - position * 0.05})`,
+                opacity: position > 3 ? 0 : 1 - position * 0.25,
+                transition: 'transform 0.5s ease, opacity 0.5s ease',
+              }}
+            >
+              <div className="text-5xl text-purple-400/40">“</div>
+              <p className="mt-4 text-[clamp(1.1rem,2.5vw,1.5rem)] leading-8 text-white/90">{item.quote}</p>
+              <div className="mt-2 text-amber-300 tracking-[2px]">★★★★★</div>
+              <div className="mt-4 inline-flex items-center justify-center gap-3">
+                <div className="h-14 w-14 rounded-full border-2 border-purple-400/40 bg-gradient-to-br from-purple-500 to-pink-500" />
+                <div className="text-left">
+                  <div className="font-bold text-white">{item.name}</div>
+                  <div className="text-sm text-white/60">{item.role}</div>
+                </div>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="mt-6 flex items-center justify-center gap-4">
+        <button
+          className="grid h-10 w-10 place-items-center rounded-full border border-white/20 bg-white/10 text-white transition hover:bg-white/20"
+          onClick={() => setActive((p) => (p - 1 + testimonials.length) % testimonials.length)}
+        >
+          ‹
+        </button>
+        <div className="flex items-center gap-2">
+          {testimonials.map((_, i) => (
+            <span
+              key={i}
+              className={`h-2.5 w-2.5 rounded-full transition ${i === active ? 'scale-125 bg-gradient-to-br from-purple-500 to-pink-500' : 'bg-white/30'}`}
+              onClick={() => setActive(i)}
+            />
+          ))}
+        </div>
+        <button
+          className="grid h-10 w-10 place-items-center rounded-full border border-white/20 bg-white/10 text-white transition hover:bg-white/20"
+          onClick={() => setActive((p) => (p + 1) % testimonials.length)}
+        >
+          ›
+        </button>
+      </div>
+    </section>
+  )
+}
+
