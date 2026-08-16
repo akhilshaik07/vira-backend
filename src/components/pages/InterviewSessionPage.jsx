@@ -6,6 +6,8 @@ import {
   ChevronDown, ChevronUp, BarChart3,
 } from 'lucide-react'
 
+import { Terminal, TypingAnimation, AnimatedSpan } from '@/components/ui/terminal'
+
 // ─── Per-type visual config ────────────────────────────────────────────────
 const TYPE_CFG = {
   hr: {
@@ -61,13 +63,6 @@ const DEMO_QS = {
     "What's one technical decision you're proud of — and the trade-offs you weighed?",
   ],
 }
-
-// Demo user answers (used in simulation until STT is integrated)
-const DEMO_ANSWERS = [
-  "That's a great question. I led a backend architecture redesign that cut API response times by 60%. It required coordinating across three teams, which taught me a lot about technical leadership.",
-  "I usually start by getting all perspectives on the table quickly. In one case, a teammate and I disagreed on database choice — we ran a small benchmark together and let data settle it.",
-  "I'd say confidence comes from preparation. I structure my answers using the STAR format, and I try to pause slightly before answering to collect my thoughts.",
-]
 
 const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2,'0')}:${String(s % 60).padStart(2,'0')}`
 
@@ -421,6 +416,58 @@ const CtrlBtn = ({ icon: Ic, label, active, activeClr = 'rgba(255,255,255,.12)',
 // ══════════════════════════════════════════════════════════════════════════
 // Main Page
 // ══════════════════════════════════════════════════════════════════════════
+
+export function TerminalConversation({ transcript, streamText, streaming, liveText, aiName, userName }) {
+  const bottomRef = useRef(null)
+
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior:'smooth' }) }, [streamText, transcript, liveText])
+
+  return (
+    <Terminal className="h-[400px]">
+      {transcript.map((e, i) => {
+         const isAI = e.speaker === 'ai'
+         return (
+           <div key={i} className="mb-4">
+             <span className={`block font-bold text-xs uppercase mb-1 tracking-wider ${isAI ? 'text-[#7F77DD]' : 'text-[#5DCAA5]'}`}>
+               {isAI ? aiName : userName}
+             </span>
+             <AnimatedSpan delay={0} className="text-white/85 text-sm">
+               {e.text}
+             </AnimatedSpan>
+           </div>
+         )
+      })}
+      
+      {streamText && (
+        <div className="mb-4">
+          <span className="block font-bold text-[11px] uppercase mb-1 tracking-wider text-[#7F77DD]">
+            {aiName}
+          </span>
+          <div className="text-white/85 text-sm font-mono whitespace-pre-wrap">
+            {streamText}
+            {streaming && (
+              <span className="inline-block w-2 h-4 bg-[#7F77DD] ml-1 align-middle" style={{ animation: 'cursorBlk .8s ease-in-out infinite' }} />
+            )}
+          </div>
+        </div>
+      )}
+
+      {liveText && (
+        <div className="mb-4">
+          <span className="block font-bold text-[11px] uppercase mb-1 tracking-wider text-[#5DCAA5]">
+            {userName}
+          </span>
+          <div className="text-white/85 text-sm font-mono whitespace-pre-wrap">
+            {liveText}
+            <span className="inline-block w-2 h-4 bg-[#5DCAA5] ml-1 align-middle" style={{ animation: 'cursorBlk .8s ease-in-out infinite' }} />
+          </div>
+        </div>
+      )}
+      <div ref={bottomRef} className="h-4" />
+    </Terminal>
+  )
+}
+
 export default function InterviewSessionPage() {
   const location = useLocation()
   const navigate  = useNavigate()
@@ -454,19 +501,43 @@ export default function InterviewSessionPage() {
   const [showEndDlg, setShowEndDlg] = useState(false)
   const [showNotes, setShowNotes]   = useState(false)
   const [notes, setNotes]           = useState('')
+  const [socketState, setSocketState] = useState('connecting')
+  const [liveText, setLiveText] = useState('')
 
   // ── Transcript state ────────────────────────────────────────────────
   const [transcript, setTranscript]     = useState([])
   const [streamText, setStreamText]     = useState('')
   const [streaming, setStreaming]       = useState(false)
 
+  const pausedRef = useRef(paused)
+  const mutedRef = useRef(muted)
+  const endedRef = useRef(ended)
+  useEffect(() => { pausedRef.current = paused }, [paused])
+  useEffect(() => { mutedRef.current = muted }, [muted])
+  useEffect(() => { endedRef.current = ended }, [ended])
+
   // ── Waveform ────────────────────────────────────────────────────────
   const [bars, setBars]             = useState(Array(36).fill(8))
   const analyserRef                 = useRef(null)
-  const audioCtxRef                 = useRef(null)
   const micStreamRef                = useRef(null)
+  const audioCtxRef                 = useRef(null)
+  const ttsAudioRef                 = useRef(null)
+  const ttsAudioCtxRef              = useRef(null)
+  const wsRef                       = useRef(null)
+  const audioChunksRef              = useRef([])
+  const recognitionRef              = useRef(null)
+  const transcriptBufferRef         = useRef('')
+  const initialPromptPlayedRef      = useRef(false)
+  const turnRef                     = useRef(turn)
   const rafRef                      = useRef(null)
   const streamTimerRef              = useRef(null)
+  const audioQueueRef               = useRef([])
+  const isPlayingRef                = useRef(false)
+  const assembleTimerRef            = useRef(null)
+
+  useEffect(() => {
+    turnRef.current = turn
+  }, [turn])
 
   // ── Timer ───────────────────────────────────────────────────────────
   useEffect(() => {
@@ -507,93 +578,439 @@ export default function InterviewSessionPage() {
     return () => cancelAnimationFrame(rafRef.current)
   }, [])
 
-  // ── Connect microphone (real Web Audio API) ──────────────────────────
-  const connectMic = useCallback(async () => {
-    if (muted) return
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false })
-      micStreamRef.current = stream
-      const ctx = new (window.AudioContext || window.webkitAudioContext)()
-      audioCtxRef.current  = ctx
-      const src  = ctx.createMediaStreamSource(stream)
-      const node = ctx.createAnalyser()
-      node.fftSize              = 256
-      node.smoothingTimeConstant = .72
-      src.connect(node)
-      analyserRef.current = node
-    } catch {
-      analyserRef.current = null // fallback to synthetic
+  const stopRecognition = useCallback(() => {
+    if (recognitionRef.current) {
+      try { recognitionRef.current.onend = null } catch {}
+      try { recognitionRef.current.stop() } catch {}
+      recognitionRef.current = null
     }
-  }, [muted])
-
-  const disconnectMic = useCallback(() => {
-    micStreamRef.current?.getTracks().forEach(t => t.stop())
-    micStreamRef.current = null
-    audioCtxRef.current?.close().catch(() => {})
-    audioCtxRef.current  = null
-    analyserRef.current  = null
   }, [])
 
-  useEffect(() => {
-    if (callState === 'listening') connectMic()
-    else disconnectMic()
-  }, [callState, connectMic, disconnectMic])
+  const stopTtsPlayback = useCallback(() => {
+    const audioEl = ttsAudioRef.current
+    if (audioEl) {
+      try { audioEl.pause() } catch {}
+      audioEl.onended = null
+      audioEl.onerror = null
+    }
+    analyserRef.current = null
+  }, [])
 
-  // ── Token streamer ────────────────────────────────────────────────────
-  const startStream = useCallback((text, onDone) => {
+  const startListening = useCallback(function startListening() {
+    if (endedRef.current || pausedRef.current || mutedRef.current) return
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!SpeechRecognition) {
+      console.error('SpeechRecognition not supported in this browser')
+      setLiveText('Speech recognition is not supported in this browser.')
+      return
+    }
+
+    // Cancel any existing instance
+    if (recognitionRef.current) {
+      try { recognitionRef.current.abort() } catch {}
+      recognitionRef.current = null
+    }
+
+    const recognizer = new SpeechRecognition()
+    recognizer.continuous = true          // keep listening through pauses
+    recognizer.interimResults = true      // show words as they're spoken
+    recognizer.lang = 'en-IN'
+    recognizer.maxAlternatives = 1
+
+    let finalTranscript = ''
+    let silenceTimer = null
+
+    recognizer.onstart = () => {
+      console.log('Mic opened — listening')
+      setCallState('listening')
+    }
+
+    recognizer.onresult = (event) => {
+      let interim = ''
+      finalTranscript = ''
+
+      for (let i = 0; i < event.results.length; i++) {
+        const transcript = event.results[i][0]?.transcript || ''
+        if (event.results[i].isFinal) {
+          finalTranscript += transcript
+        } else {
+          interim += transcript
+        }
+      }
+
+      // Show live transcript on screen
+      setLiveText(finalTranscript || interim)
+
+      // Reset silence timer on every word received
+      if (silenceTimer) clearTimeout(silenceTimer)
+      silenceTimer = setTimeout(() => {
+        // 2.5 seconds of silence after speaking = done
+        if (finalTranscript.trim().length > 2) {
+          try { recognizer.stop() } catch {}
+        }
+      }, 2500)
+    }
+
+    recognizer.onspeechstart = () => {
+      console.log('Speech detected')
+    }
+
+    recognizer.onspeechend = () => {
+      console.log('Speech ended')
+      if (silenceTimer) clearTimeout(silenceTimer)
+      silenceTimer = setTimeout(() => {
+        try { recognizer.stop() } catch {}
+      }, 1000)
+    }
+
+    recognizer.onend = () => {
+      console.log('Recognizer ended — final:', finalTranscript)
+      
+      const cleanedFinal = finalTranscript.trim()
+      
+      if (endedRef.current || pausedRef.current) return
+
+      if (cleanedFinal.length > 2) {
+        setTranscript(prev => [...prev, { speaker:'user', text:cleanedFinal, turn: turnRef.current }])
+        setCallState('thinking')
+        const struggling = /\b(um+|uh+|like|basically|you know)\b/gi.test(cleanedFinal)
+        wsRef.current?.readyState === WebSocket.OPEN && wsRef.current.send(JSON.stringify({ type:'USER_TURN', text:cleanedFinal, struggling }))
+        setLiveText('')
+      } else {
+        console.log('No speech captured — restarting mic')
+        if (!mutedRef.current) {
+          setTimeout(() => {
+            if (!endedRef.current && !pausedRef.current && callStateRef.current !== 'speaking') startListening()
+          }, 500)
+        }
+      }
+    }
+
+    recognizer.onerror = (event) => {
+      console.error('SpeechRecognition error:', event.error)
+      setLiveText('')
+
+      if (event.error === 'aborted') {
+        // We caused this abort intentionally — do nothing
+        return
+      }
+
+      if (event.error === 'no-speech') {
+        if (!mutedRef.current) setTimeout(() => startListening(), 500)
+      } else if (event.error === 'audio-capture') {
+        console.error('Mic not available — check browser permissions')
+        setCallState('thinking')
+      } else if (event.error === 'network') {
+        if (!mutedRef.current) setTimeout(() => startListening(), 1000)
+      } else {
+        setCallState('thinking')
+      }
+    }
+
+    recognitionRef.current = recognizer
+
+    try {
+      recognizer.start()
+    } catch (err) {
+      console.error('Failed to start recognizer:', err)
+    }
+  }, [])
+
+
+  const enqueueAudio = (blob) => {
+    audioQueueRef.current.push(blob)
+    if (!isPlayingRef.current) {
+      playNextInQueue()
+    }
+  }
+
+  const playNextInQueue = () => {
+    if (audioQueueRef.current.length === 0) {
+      isPlayingRef.current = false
+      setCallState('thinking')
+
+      setTimeout(() => startListening(), 500)
+      return
+    }
+    isPlayingRef.current = true
+    const blob = audioQueueRef.current.shift()
+    const url = URL.createObjectURL(blob)
+
+    if (recognitionRef.current) {
+      try { recognitionRef.current.abort() } catch {}
+      recognitionRef.current = null
+    }
+
+    const audioEl = new Audio(url)
+    ttsAudioRef.current = audioEl
+    audioEl.onended = () => {
+      URL.revokeObjectURL(url)
+      playNextInQueue()
+    }
+    audioEl.onerror = () => {
+      URL.revokeObjectURL(url)
+      playNextInQueue()
+    }
+
+    setCallState('speaking')
+    const playPromise = audioEl.play()
+    if (playPromise !== undefined) {
+      playPromise.catch(() => {
+        // Autoplay blocked — try once more after tiny delay
+        setTimeout(() => {
+          audioEl.play().catch(() => {
+            // Still blocked — skip audio, just open mic
+            setCallState('listening')
+            startListening()
+          })
+        }, 100)
+      })
+    }
+  }
+
+  const speakAssistantText = useCallback(async (text) => {
+    if (ended) return
+    setCallState('speaking')
+
+    const audioEl = ttsAudioRef.current
+    const audioChunks = audioChunksRef.current
+
+    if (!audioEl || audioChunks.length === 0) {
+      if (!pausedRef.current && !endedRef.current && !mutedRef.current) startListening()
+      return
+    }
+
+    // audioChunks[0] is already a typed Blob (set by the binary frame handler)
+    const blob = audioChunks[0] instanceof Blob
+      ? audioChunks[0]
+      : new Blob(audioChunks, { type: 'audio/mpeg' })
+    audioChunksRef.current = []
+    const url = URL.createObjectURL(blob)
+
+    try {
+      if (recognitionRef.current) {
+        try { recognitionRef.current.abort() } catch {}
+        recognitionRef.current = null
+      }
+
+      audioEl.onended = () => {
+        URL.revokeObjectURL(url)
+        if (!pausedRef.current && !endedRef.current && !mutedRef.current) startListening()
+      }
+      audioEl.onerror = () => {
+        URL.revokeObjectURL(url)
+        if (!pausedRef.current && !endedRef.current && !mutedRef.current) startListening()
+      }
+
+      // Stop any previous playback cleanly before starting the new source
+      try { audioEl.pause() } catch {}
+      audioEl.src = url
+      await audioEl.play()
+    } catch {
+      URL.revokeObjectURL(url)
+      if (!pausedRef.current && !endedRef.current && !mutedRef.current) startListening()
+    }
+  }, [ended, muted, paused, startListening])
+
+
+  const sendAssistantChunks = useCallback((fullText) => {
     clearInterval(streamTimerRef.current)
     setStreamText('')
     setStreaming(true)
-    let i = 0
+
+    let index = 0
+    const tokens = fullText.split(/(\s+)/)
+
     streamTimerRef.current = setInterval(() => {
-      i++
-      setStreamText(text.slice(0, i))
-      if (i >= text.length) {
+      if (index >= tokens.length) {
         clearInterval(streamTimerRef.current)
         setStreaming(false)
-        onDone?.()
+        setStreamText('')
+        return
       }
-    }, 26)
+
+      const nextToken = tokens[index]
+      index += 1
+      setStreamText(prev => `${prev}${nextToken}`)
+    }, 24)
   }, [])
 
-  // ── Interview simulation flow ─────────────────────────────────────────
+  // ── WebSocket interview flow ──────────────────────────────────────────
   useEffect(() => {
-    if (callState !== 'speaking' || ended) return
-    const q = turn === 1 ? q0 : questions[(turn - 1) % questions.length]
+    if (!sessionId) return undefined
 
-    startStream(q, () => {
-      setTranscript(prev => [...prev, { speaker:'ai', text:q, turn }])
-      setStreamText('')
-      if (!paused) setTimeout(() => setCallState('listening'), 650)
-    })
+    const wsBase = (import.meta.env.VITE_INTERVIEW_API_BASE || 'http://localhost:8000').replace(/^http/i, 'ws')
+    const socket = new WebSocket(`${wsBase}/ws/session/${sessionId}`)
+    socket.binaryType = 'arraybuffer'
+    wsRef.current = socket
 
-    return () => clearInterval(streamTimerRef.current)
-  }, [callState, turn]) // eslint-disable-line
+    socket.onopen = () => setSocketState('open')
+    socket.onclose = () => setSocketState('closed')
+    socket.onerror = () => setSocketState('error')
 
-  // ── Submit answer (triggers next turn) ────────────────────────────────
-  const handleSubmit = () => {
-    if (callState !== 'listening' || ended) return
-    const ans = DEMO_ANSWERS[(turn - 1) % DEMO_ANSWERS.length]
-    setTranscript(prev => [...prev, { speaker:'user', text:ans, turn }])
-    setConfidence(p => Math.min(98, Math.max(42, p + Math.floor(Math.random() * 14 - 4))))
-    setCallState('thinking')
+    // Track whether we're expecting a full Polly MP3 blob from the backend.
+    let awaitingTtsBlob = false
+    let pendingFullText = ''
+    let ttsFallbackTimer = null
+    let openingFallbackTimer = null
 
-    setTimeout(() => {
-      if (turn >= maxTurns) {
-        triggerEnd()
-      } else {
-        setTurn(t => t + 1)
-        setCallState('speaking')
+    const clearTtsFallback = () => {
+      if (ttsFallbackTimer) {
+        clearTimeout(ttsFallbackTimer)
+        ttsFallbackTimer = null
       }
-    }, 1700)
-  }
+    }
+
+    const scheduleTtsFallback = () => {
+      clearTtsFallback()
+      ttsFallbackTimer = setTimeout(() => {
+        if (!awaitingTtsBlob || !pendingFullText) return
+        awaitingTtsBlob = false
+        audioChunksRef.current = []
+        speakAssistantText(pendingFullText)
+        pendingFullText = ''
+      }, 1800)
+    }
+
+    socket.onmessage = (evt) => {
+      // ── Binary frame = complete Polly MP3 blob ───────────────────────────
+      if (evt.data instanceof ArrayBuffer) {
+        console.log('POLLY AUDIO RECEIVED:', evt.data.byteLength, 'bytes')
+        audioChunksRef.current.push(evt.data)
+
+        if (assembleTimerRef.current) {
+          clearTimeout(assembleTimerRef.current)
+        }
+        assembleTimerRef.current = setTimeout(() => {
+          if (audioChunksRef.current.length > 0) {
+            console.log('Assembling audio:', audioChunksRef.current.length, 'chunks')
+            const blob = new Blob(audioChunksRef.current, { type: 'audio/mpeg' })
+            audioChunksRef.current = []
+            enqueueAudio(blob)
+          }
+        }, 400)
+        return
+      }
+
+      let msg
+      try {
+        msg = JSON.parse(evt.data)
+      } catch {
+        return
+      }
+
+      if (msg.type === 'CONNECTED') {
+        setSocketState('open')
+      }
+
+      if (msg.type === 'AI_TEXT_CHUNK') {
+        setStreamText(prev => `${prev}${msg.text || ''}`)
+        setStreaming(true)
+      }
+
+      if (msg.type === 'AI_TEXT_DONE' || msg.type === 'AI_TURN_DONE') {
+        const fullText = msg.fullText || streamText || ''
+        initialPromptPlayedRef.current = true
+        if (openingFallbackTimer) {
+          clearTimeout(openingFallbackTimer)
+          openingFallbackTimer = null
+        }
+        setTranscript(prev => {
+          const next = [...prev]
+          if (next.length === 0 || next[next.length - 1]?.speaker !== 'ai' || next[next.length - 1]?.text !== fullText) {
+            next.push({ speaker:'ai', text: fullText, turn: turnRef.current })
+          }
+          return next
+        })
+        setStreamText('')
+        setStreaming(false)
+        setCallState('thinking')
+
+        // Safety fallback — if audio never plays, open mic after 5s
+        setTimeout(() => {
+          if (!isPlayingRef.current) {
+            startListening()
+          }
+        }, 5000)
+      }
+
+      if (msg.type === 'TURN_SCORE') {
+        if (typeof msg.confidence === 'number') setConfidence(msg.confidence)
+      }
+
+      if (msg.type === 'SESSION_STATE') {
+        if (typeof msg.turn === 'number') setTurn(msg.turn + 1)
+      }
+
+      if (msg.type === 'SESSION_DONE') {
+        // Stop mic immediately
+        if (recognitionRef.current) {
+          try { recognitionRef.current.abort() } catch {}
+          recognitionRef.current = null
+        }
+        // Stop any playing audio
+        window.speechSynthesis?.cancel()
+        setCallState('ended')
+        setEnded(true)
+        // Navigate to report after 2 seconds
+        setTimeout(() => {
+          navigate(`/interview/report/${sessionId}`)
+        }, 2000)
+      }
+
+      if (msg.type === 'ERROR') {
+        if (typeof msg.message === 'string' && msg.message.toLowerCase().includes('session expired')) {
+          const expiredMsg = 'Session expired. Please start a new interview.'
+          setTranscript(prev => [...prev, { speaker: 'ai', text: expiredMsg, turn: turnRef.current }])
+          setStreamText('')
+          setStreaming(false)
+          setCallState('ending')
+          stopRecognition()
+          stopTtsPlayback()
+          setTimeout(() => navigate('/interview', { state: { sessionExpired: expiredMsg } }), 1200)
+          return
+        }
+        // If TTS generation failed, try speaking via browser fallback
+        if (awaitingTtsBlob && pendingFullText) {
+          awaitingTtsBlob = false
+          clearTtsFallback()
+          audioChunksRef.current = []
+          speakAssistantText(pendingFullText)
+          pendingFullText = ''
+        }
+        setCallState('thinking')
+      }
+    }
+
+    return () => {
+      try { socket.close() } catch {}
+      if (openingFallbackTimer) clearTimeout(openingFallbackTimer)
+      clearTtsFallback()
+      stopRecognition()
+      stopTtsPlayback()
+      clearInterval(streamTimerRef.current)
+    }
+  }, [q0, sessionId])
+
+  useEffect(() => {
+    if (paused) {
+      stopRecognition()
+      stopTtsPlayback()
+      setCallState('thinking')
+    }
+  }, [paused, stopRecognition, stopTtsPlayback])
+
+  useEffect(() => {
+    if (!muted || ended) return
+    stopRecognition()
+  }, [ended, muted, stopRecognition])
 
   // ── End session ───────────────────────────────────────────────────────
   const triggerEnd = () => {
     setEnded(true)
     setShowEndDlg(false)
     setCallState('ending')
-    disconnectMic()
     clearInterval(streamTimerRef.current)
     cancelAnimationFrame(rafRef.current)
     setTimeout(() => navigate('/interview', { state:{ ended:true, turns:turn, duration:elapsed } }), 2400)
@@ -603,8 +1020,7 @@ export default function InterviewSessionPage() {
   useEffect(() => () => {
     cancelAnimationFrame(rafRef.current)
     clearInterval(streamTimerRef.current)
-    disconnectMic()
-  }, [disconnectMic])
+  }, [])
 
   // ── Derived UI values ─────────────────────────────────────────────────
   const confColor  = confidence >= 75 ? '#22C55E' : confidence >= 50 ? '#F59E0B' : '#EF4444'
@@ -618,84 +1034,96 @@ export default function InterviewSessionPage() {
       <AmbientBg orb1={cfg.orb1} orb2={cfg.orb2}/>
 
       {/* Main scrollable content */}
-      <div style={{ position:'relative', zIndex:10, display:'flex', flexDirection:'column', alignItems:'center', minHeight:'100vh', paddingTop:64, paddingBottom:180, paddingLeft:16, paddingRight:16 }}>
-
-        {/* ② Interviewer identity block */}
-        <motion.div
-          style={{ display:'flex', flexDirection:'column', alignItems:'center', gap:14, marginBottom:28 }}
-          initial={{ opacity:0, y:-28 }} animate={{ opacity:1, y:0 }}
-          transition={{ duration:.7, ease:[.22,1,.36,1] }}
-        >
-          {/* Avatar with pulse rings */}
-          <div style={{ position:'relative', width:96, height:96 }}>
-            <PulseRings color={cfg.color} active={callState === 'speaking'}/>
-            <div style={{
-              position:'relative', zIndex:1,
-              width:96, height:96, borderRadius:'50%',
-              background:`linear-gradient(135deg, ${cfg.color}, ${cfg.light})`,
-              display:'flex', alignItems:'center', justifyContent:'center',
-              fontSize:38, fontWeight:800, userSelect:'none',
-              boxShadow:`0 0 40px ${cfg.color}55, 0 0 80px ${cfg.color}1a`,
-            }}>
-              {interviewer.charAt(0)}
+      <div style={{ position:'relative', zIndex:10, minHeight:'100vh', paddingTop:64, paddingBottom:180, paddingLeft:16, paddingRight:16 }}>
+        <div className="mx-auto max-w-6xl grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
+          
+          {/* Card 1: Interviewer */}
+          <motion.div
+            className="col-span-1 border border-white/5 bg-black/40 backdrop-blur-xl shadow-2xl rounded-2xl p-6 flex flex-col items-center"
+            initial={{ opacity:0, y:-28 }} animate={{ opacity:1, y:0 }}
+            transition={{ duration:.7, ease:[.22,1,.36,1] }}
+          >
+            {/* Avatar with pulse rings */}
+            <div style={{ position:'relative', width:96, height:96, marginBottom:18 }}>
+              <PulseRings color={cfg.color} active={callState === 'speaking'}/>
+              <div style={{
+                position:'relative', zIndex:1,
+                width:96, height:96, borderRadius:'50%',
+                background:`linear-gradient(135deg, ${cfg.color}, ${cfg.light})`,
+                display:'flex', alignItems:'center', justifyContent:'center',
+                fontSize:38, fontWeight:800, userSelect:'none',
+                boxShadow:`0 0 40px ${cfg.color}55, 0 0 80px ${cfg.color}1a`,
+              }}>
+                {interviewer.charAt(0)}
+              </div>
             </div>
-          </div>
 
-          {/* Name + role */}
-          <div style={{ textAlign:'center' }}>
-            <h2 style={{ fontSize:20, fontWeight:800, margin:0, letterSpacing:'-.01em' }}>{interviewer}</h2>
-            <p style={{ fontSize:12, color:'rgba(255,255,255,.4)', margin:'3px 0 10px', letterSpacing:'.08em', textTransform:'uppercase' }}>
-              {cfg.label}
-            </p>
-            <StatusPill s={ended ? 'ending' : callState}/>
-          </div>
-        </motion.div>
+            {/* Name + role */}
+            <div style={{ textAlign:'center', marginBottom:18 }}>
+              <h2 style={{ fontSize:20, fontWeight:800, margin:0, letterSpacing:'-.01em' }}>{interviewer}</h2>
+              <p style={{ fontSize:12, color:'rgba(255,255,255,.4)', margin:'3px 0 10px', letterSpacing:'.08em', textTransform:'uppercase' }}>
+                {cfg.label}
+              </p>
+              <StatusPill s={ended ? 'ending' : callState}/>
+            </div>
 
-        {/* ③ Waveform */}
-        <motion.div
-          style={{ marginBottom:22 }}
-          initial={{ opacity:0 }} animate={{ opacity:1 }}
-          transition={{ delay:.25, duration:.6 }}
-        >
-          <Waveform heights={bars} state={callState}/>
-        </motion.div>
+            {/* Waveform */}
+            <div style={{ width: '100%', marginBottom:8 }}>
+              <Waveform heights={bars} state={callState}/>
+            </div>
+          </motion.div>
 
-        {/* ④ Transcript panel */}
-        <motion.div
-          style={{ width:'100%', display:'flex', justifyContent:'center', marginBottom:18 }}
-          initial={{ opacity:0, y:18 }} animate={{ opacity:1, y:0 }}
-          transition={{ delay:.35, duration:.6 }}
-        >
-          <TranscriptPanel
-            transcript={transcript}
-            streamText={streamText}
-            streaming={streaming}
-            aiName={interviewer}
-            userName={userName}
-          />
-        </motion.div>
+          {/* Card 2: Terminal */}
+          <motion.div
+            className="col-span-1 lg:col-span-2 h-[400px]"
+            initial={{ opacity:0, y:18 }} animate={{ opacity:1, y:0 }}
+            transition={{ delay:.2, duration:.6 }}
+          >
+            <TerminalConversation 
+              transcript={transcript}
+              streamText={streamText}
+              streaming={streaming}
+              liveText={liveText}
+              aiName={interviewer}
+              userName={userName}
+            />
+          </motion.div>
 
-        {/* Submit-answer CTA — visible only when listening */}
-        <AnimatePresence>
-          {callState === 'listening' && !ended && (
-            <motion.button
-              key="submit"
-              onClick={handleSubmit}
-              style={{
-                padding:'13px 34px', borderRadius:16, border:'none',
-                background:'linear-gradient(135deg,#5DCAA5,#0D9488)',
-                color:'#fff', fontWeight:700, fontSize:14, cursor:'pointer',
-                boxShadow:'0 8px 30px rgba(93,202,165,.35)',
-                fontFamily:'inherit', display:'flex', alignItems:'center', gap:8,
-              }}
-              initial={{ opacity:0, y:10 }} animate={{ opacity:1, y:0 }} exit={{ opacity:0, y:10 }}
-              whileHover={{ scale:1.04, y:-2 }} whileTap={{ scale:.97 }}
-            >
-              <Mic size={16}/>
-              Done — Submit Answer
-            </motion.button>
-          )}
-        </AnimatePresence>
+          {/* Card 3: User */}
+          <motion.div
+            className="col-span-1 border border-white/5 bg-black/40 backdrop-blur-xl shadow-2xl rounded-2xl p-6 flex flex-col items-center"
+            initial={{ opacity:0, y:18 }} animate={{ opacity:1, y:0 }}
+            transition={{ delay:.35, duration:.6 }}
+          >
+            <div style={{ width:96, height:96, borderRadius:'50%', background:'rgba(255,255,255,0.05)', display:'flex', alignItems:'center', justifyContent:'center', border:'1px solid rgba(255,255,255,0.1)', marginBottom:18 }}>
+              <Mic size={38} color={callState === 'listening' ? '#5DCAA5' : '#666'} />
+            </div>
+            <div style={{ textAlign:'center', marginBottom: 18 }}>
+              <h2 style={{ fontSize:20, fontWeight:800, margin:0, letterSpacing:'-.01em' }}>{userName}</h2>
+              <p style={{ fontSize:12, color:'rgba(255,255,255,.4)', margin:'3px 0 10px', letterSpacing:'.08em', textTransform:'uppercase' }}>
+                Candidate
+              </p>
+            </div>
+            
+            {/* Hands-free speech indicator */}
+            {callState === 'listening' && !ended && (
+              <div
+                style={{
+                  padding:'10px 14px',
+                  borderRadius:14,
+                  background:'rgba(93,202,165,.08)',
+                  border:'1px solid rgba(93,202,165,.18)',
+                  color:'rgba(255,255,255,.75)',
+                  fontSize:12,
+                  textAlign: 'center'
+                }}
+              >
+                Hands-free listening is active. Speak naturally.
+              </div>
+            )}
+          </motion.div>
+
+        </div>
       </div>
 
       {/* ⑤ Bottom HUD — fixed */}
@@ -776,9 +1204,11 @@ export default function InterviewSessionPage() {
           className="sm:hidden"
           style={{ textAlign:'center', fontSize:11, color:'rgba(255,255,255,.2)', marginTop:12 }}
         >
-          Tap anywhere to speak
+          Speak naturally. The answer sends automatically.
         </p>
       </div>
+
+      <audio ref={ttsAudioRef} preload="auto" className="hidden" />
 
       {/* Notes overlay */}
       <NotesOverlay open={showNotes} onClose={() => setShowNotes(false)} notes={notes} setNotes={setNotes}/>

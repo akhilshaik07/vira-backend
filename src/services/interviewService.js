@@ -14,28 +14,37 @@ export async function startInterview(payload) {
     await new Promise(r => setTimeout(r, 550))
     return {
       sessionId:     `sess_${Date.now()}`,
-      firstQuestion: DEMO_FIRST_QS[payload.interviewType] ?? DEMO_FIRST_QS.hr,
-      wrapAt:        WRAP_AT[payload.interviewType] ?? 10,
+      firstQuestion: DEMO_FIRST_QS[payload.type] ?? DEMO_FIRST_QS.hr,
+      wrapAt:        WRAP_AT[payload.type] ?? 10,
     }
+  }
+  const requestBody = {
+    type: payload.type ?? payload.interviewType,
+    interviewer: payload.interviewer,
+    userName: payload.userName ?? payload.candidateName,
+    resumeFileId: payload.resumeFileId,
   }
   const res = await fetch(`${API_BASE}/api/interview/start`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(requestBody),
   })
   if (!res.ok) throw new Error(`Failed to start interview: ${res.status}`)
   return res.json()
 }
 
-export async function uploadResume({ sessionId, file }) {
+export async function uploadResume({ file }) {
   if (DEV_STUB) {
     await new Promise(r => setTimeout(r, 350))
-    console.log(`[stub] uploadResume session=${sessionId} file=${file?.name}`)
-    return { fileId: `file_${Date.now()}`, fileName: file?.name ?? 'resume.pdf' }
+    console.log(`[stub] uploadResume file=${file?.name}`)
+    return {
+      fileId: `file_${Date.now()}`,
+      fileName: file?.name ?? 'resume.pdf',
+      extractedText: 'Stub resume summary: 3 years of full-stack development, React, FastAPI, and cloud deployment experience.',
+    }
   }
   const form = new FormData()
-  form.append('sessionId', sessionId)
-  form.append('file', file)
+  form.append('resume', file)
   const res = await fetch(`${API_BASE}/api/interview/upload-resume`, { method: 'POST', body: form })
   if (!res.ok) throw new Error(`Failed to upload resume: ${res.status}`)
   return res.json()

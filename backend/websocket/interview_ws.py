@@ -1,13 +1,15 @@
 import asyncio
 import json
-from datetime import datetime, timedelta
+import logging
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from services.elevenlabs_client import stream_tts
+from services.polly_client import stream_polly_audio
 from services.groq_client import score_turn, stream_turn_response
 from services.supabase_client import get_session, insert_turn, update_session
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -28,7 +30,7 @@ async def interview_ws(websocket: WebSocket, session_id: str):
         {"type": "TURN_SCORE", "confidence", "clarity", "pacing"}
         {"type": "SESSION_STATE", "turn": n, "maxTurns": n}
         {"type": "SESSION_DONE", "sessionId": "..."}
-        Binary frames: raw MP3 audio bytes
+        Binary frames: complete MP3 audio blob (single message)
     """
     await websocket.accept()
 
@@ -40,8 +42,14 @@ async def interview_ws(websocket: WebSocket, session_id: str):
 
     expires_raw = session.get("expires_at")
     if expires_raw:
-        expires_dt = datetime.fromisoformat(expires_raw.replace("Z", ""))
-        if expires_dt < datetime.utcnow():
+        expires_iso = str(expires_raw).replace("Z", "+00:00")
+        expires_dt = datetime.fromisoformat(expires_iso)
+        if expires_dt.tzinfo is None:
+            expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+        else:
+            expires_dt = expires_dt.astimezone(timezone.utc)
+
+        if expires_dt < datetime.now(timezone.utc):
             await websocket.close(code=4004, reason="Session expired")
             return
 
@@ -54,6 +62,27 @@ async def interview_ws(websocket: WebSocket, session_id: str):
             "maxTurns": session.get("max_turns"),
         }
     )
+
+    # Send the opening interviewer prompt through the same text + Polly path
+    # used for later turns so the client hears the configured AWS voice.
+    history = session.get("history", [])
+    first_question = ""
+    for item in reversed(history):
+        if item.get("role") == "assistant":
+            first_question = item.get("content", "").strip()
+            break
+
+    if first_question:
+        await websocket.send_json({"type": "AI_TEXT_CHUNK", "text": first_question})
+        await websocket.send_json({"type": "AI_TEXT_DONE", "fullText": first_question})
+        sent_audio = await stream_polly_audio(first_question, websocket)
+        if not sent_audio:
+            await websocket.send_json(
+                {
+                    "type": "ERROR",
+                    "message": "TTS unavailable for opening prompt",
+                }
+            )
 
     try:
         while True:
@@ -121,37 +150,38 @@ async def interview_ws(websocket: WebSocket, session_id: str):
                     }
                 messages.append({"role": "user", "content": user_content})
 
-                # ── Stream Groq tokens + ElevenLabs audio ────────────────────
+                # ── Stream Groq tokens to client for real-time text ──────────
                 full_response = ""
-                sentence_buf = ""
                 stream = stream_turn_response(messages)
-
-                async def flush_tts(text: str) -> None:
-                    """Fire TTS for a sentence chunk and forward binary frames."""
-                    async for audio_chunk in stream_tts(text):
-                        await websocket.send_bytes(audio_chunk)
 
                 for chunk in stream:
                     token = chunk.choices[0].delta.content or ""
                     if not token:
                         continue
                     full_response += token
-                    sentence_buf += token
-
                     await websocket.send_json({"type": "AI_TEXT_CHUNK", "text": token})
-
-                    # Sentence boundary → flush to TTS immediately
-                    if any(c in token for c in ".!?,") and len(sentence_buf.strip()) > 20:
-                        await flush_tts(sentence_buf.strip())
-                        sentence_buf = ""
-
-                # Flush any remaining text
-                if sentence_buf.strip():
-                    await flush_tts(sentence_buf.strip())
 
                 await websocket.send_json(
                     {"type": "AI_TEXT_DONE", "fullText": full_response}
                 )
+
+                # ── Generate full TTS audio blob and send once ───────────────
+                try:
+                    sent_audio = await stream_polly_audio(full_response, websocket)
+                    if not sent_audio:
+                        await websocket.send_json(
+                            {
+                                "type": "ERROR",
+                                "message": "TTS unavailable for this response",
+                            }
+                        )
+                except Exception as tts_err:
+                    logger.warning("TTS synthesis failed: %s", tts_err)
+                    # Tell client to abandon waiting for audio blob and use fallback
+                    await websocket.send_json({
+                        "type": "ERROR", 
+                        "message": f"TTS Failed: {str(tts_err)}"
+                    })
 
                 # ── Persist updated history + turn counter ───────────────────
                 new_history = list(history)
@@ -181,12 +211,11 @@ async def interview_ws(websocket: WebSocket, session_id: str):
                         session_id,
                         {
                             "turn_number":       t_num,
-                            "question":          question,
-                            "answer_text":       answer,
+                            "user_text":         answer,
+                            "assistant_text":    question,
                             "confidence_score":  scores.get("confidence", 50),
                             "clarity_score":     scores.get("clarity", 50),
-                            "structure_score":   scores.get("structure", 50),
-                            "struggling":        is_struggling,
+                            "relevance_score":   scores.get("relevance", scores.get("structure", 50)),
                         },
                     )
                     try:

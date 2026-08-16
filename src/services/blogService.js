@@ -1,13 +1,4 @@
-/**
- * Blog Data Service
- * ─────────────────
- * Async data layer for the VIRA Hub blog.
- * Currently returns local JSON data. When ready to migrate
- * to a Headless CMS (Sanity / Contentful), swap the internals
- * of each function for an API fetch — no consumer code changes needed.
- */
 
-/* ── helpers ── */
 const slugify = (text) =>
   text
     .toLowerCase()

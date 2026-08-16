@@ -7,9 +7,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file='.env', env_file_encoding='utf-8', extra='ignore')
 
     groq_api_key: str = ''
-    elevenlabs_api_key: str = ''
-    elevenlabs_voice_id: str = ''
-    elevenlabs_model_id: str = 'eleven_flash_v2_5'
+    aws_access_key_id: str = ''
+    aws_secret_access_key: str = ''
+    aws_region: str = 'us-east-1'
+    polly_voice_id: str = 'Ruth'
+    polly_engine: str = 'long-form'
 
     supabase_url: str = ''
     supabase_service_role_key: str = ''

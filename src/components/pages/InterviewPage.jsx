@@ -371,15 +371,26 @@ const RegistrationForm = ({ selectedType, onClose, onStarted }) => {
 
   const handleStart = async () => {
     if (!canSubmit) return
+
+    // Unlock audio context on user gesture
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)()
+      ctx.resume().then(() => ctx.close()).catch(() => {})
+      const silent = new Audio()
+      silent.play().catch(() => {})
+    } catch (e) {}
+
     setLoading(true)
     setError('')
     setSubmitted(true)
     try {
+      const uploadRes = await uploadResume({ file: resume })
       const startRes = await startInterview({
-        interviewType: data.id,
-        candidateName: name.trim(),
+        type: data.id,
+        interviewer: data.interviewer,
+        userName: name.trim(),
+        resumeFileId: uploadRes.fileId,
       })
-      await uploadResume({ sessionId: startRes.sessionId, file: resume })
       onStarted({
         sessionId: startRes.sessionId,
         typeId: data.id,
@@ -577,6 +588,9 @@ const LiveCallScreen = ({ session, onExit, onSessionDone }) => {
   const audioContextRef = useRef(null)
   const rafRef = useRef(0)
   const wsRef = useRef(null)
+  const audioChunksRef = useRef([])
+  const isPlayingRef = useRef(false)
+  const audioQueueRef = useRef([])
 
   const stopAudioLoop = () => {
     if (rafRef.current) {
@@ -589,12 +603,18 @@ const LiveCallScreen = ({ session, onExit, onSessionDone }) => {
   useEffect(() => {
     const socket = createInterviewSocket(session.sessionId)
     wsRef.current = socket
+    socket.binaryType = 'arraybuffer'
 
     socket.onopen = () => setSocketState('open')
     socket.onclose = () => setSocketState('closed')
     socket.onerror = () => setSocketState('error')
 
     socket.onmessage = (evt) => {
+      if (evt.data instanceof ArrayBuffer) {
+        audioChunksRef.current.push(evt.data)
+        return
+      }
+
       if (typeof evt.data !== 'string') return
 
       try {
@@ -609,6 +629,14 @@ const LiveCallScreen = ({ session, onExit, onSessionDone }) => {
             }
             return ''
           })
+          
+          if (audioChunksRef.current.length > 0) {
+            const blob = new Blob(audioChunksRef.current, { type: 'audio/mpeg' })
+            audioChunksRef.current = []
+            enqueueAudio(blob)
+          } else {
+            setTimeout(() => beginSpeechRecognition(), 300)
+          }
         }
         if (msg.type === 'SESSION_DONE') {
           onSessionDone(session.sessionId)
@@ -633,6 +661,44 @@ const LiveCallScreen = ({ session, onExit, onSessionDone }) => {
       }
     }
   }, [onSessionDone, session.sessionId])
+
+  const enqueueAudio = (blob) => {
+    audioQueueRef.current.push(blob)
+    if (!isPlayingRef.current) {
+      playNextInQueue()
+    }
+  }
+
+  const playNextInQueue = () => {
+    if (audioQueueRef.current.length === 0) {
+      isPlayingRef.current = false
+      stopAudioLoop()
+      setTimeout(() => beginSpeechRecognition(), 800)
+      return
+    }
+    isPlayingRef.current = true
+    const blob = audioQueueRef.current.shift()
+    const url = URL.createObjectURL(blob)
+
+    const audioEl = audioRef.current
+    if (audioEl) {
+      audioEl.src = url
+      audioEl.onended = () => {
+        URL.revokeObjectURL(url)
+        playNextInQueue()
+      }
+      audioEl.onerror = () => {
+        URL.revokeObjectURL(url)
+        playNextInQueue()
+      }
+      startAudioVisualizer().then(() => {
+        audioEl.play().catch(err => {
+          console.error('Audio play failed:', err)
+          playNextInQueue()
+        })
+      })
+    }
+  }
 
   const beginSpeechRecognition = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition

@@ -24,5 +24,9 @@ app.include_router(ws_router)
 
 
 @app.get("/health")
-def health():
-    return {"status": "ok", "version": "1.0.0"}
+async def health():
+    return {
+        "status": "ok",
+        "polly_configured": bool(settings.aws_access_key_id),
+        "polly_voice": settings.polly_voice_id,
+    }

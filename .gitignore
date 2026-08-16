@@ -25,7 +25,10 @@ dist-ssr
 
 # Python
 venv/
+.venv/
 .env
 __pycache__/
 *.pyc
 *.pyo
+*.mp3
+

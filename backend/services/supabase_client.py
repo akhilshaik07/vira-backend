@@ -1,5 +1,6 @@
 import uuid
 
+from postgrest.exceptions import APIError
 from supabase import Client, create_client
 
 from config import settings
@@ -41,8 +42,17 @@ def insert_resume(
 
 
 def get_resume(file_id: str) -> dict:
-    res = sb.table("resume_files").select("*").eq("id", file_id).single().execute()
-    return res.data
+    try:
+        # Avoid querying Postgres with an invalid UUID literal.
+        uuid.UUID(file_id)
+    except (ValueError, TypeError):
+        return None
+
+    try:
+        res = sb.table("resume_files").select("*").eq("id", file_id).single().execute()
+        return res.data
+    except APIError:
+        return None
 
 
 def insert_session(data: dict) -> str:

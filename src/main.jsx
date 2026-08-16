@@ -1,4 +1,4 @@
-import { StrictMode } from 'react'
+import { Fragment, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import './index.css'
@@ -8,8 +8,10 @@ import ArticlePage from './components/pages/ArticlePage.jsx'
 import InterviewPage from './components/pages/InterviewPage.jsx'
 import InterviewSessionPage from './components/pages/InterviewSessionPage.jsx'
 
+const AppWrapper = import.meta.env.DEV ? Fragment : StrictMode
+
 createRoot(document.getElementById('root')).render(
-  <StrictMode>
+  <AppWrapper>
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<HomePage />} />
@@ -19,5 +21,5 @@ createRoot(document.getElementById('root')).render(
         <Route path="/blog/:slug" element={<ArticlePage />} />
       </Routes>
     </BrowserRouter>
-  </StrictMode>,
+  </AppWrapper>,
 )

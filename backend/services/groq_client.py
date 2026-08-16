@@ -46,8 +46,8 @@ def generate_first_question(system_prompt: str) -> str:
     """Ask the AI interviewer to open the session and return first question."""
     resp = client.chat.completions.create(
         model=MODEL,
-        max_tokens=120,
-        temperature=0.85,
+        max_tokens=160,
+        temperature=0.92,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": "__BEGIN_INTERVIEW__"},
@@ -60,8 +60,8 @@ def stream_turn_response(messages: list):
     """Return a Groq streaming iterator for a conversation turn."""
     return client.chat.completions.create(
         model=MODEL,
-        max_tokens=140,
-        temperature=0.85,
+        max_tokens=180,
+        temperature=0.92,
         stream=True,
         messages=messages,
     )

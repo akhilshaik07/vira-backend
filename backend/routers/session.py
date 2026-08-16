@@ -55,7 +55,6 @@ def start_session(req: StartSessionRequest):
             "wrap_at":        cfg["wrap_at"],
             "current_turn":   0,
             "status":         "active",
-            "started_at":     now.isoformat(),
             "expires_at":     expires.isoformat(),
             "history": [
                 {"role": "system", "content": system_prompt},
@@ -97,13 +96,13 @@ def get_report(session_id: str):
     transcript = [
         {
             "turn":     t["turn_number"],
-            "question": t.get("question", ""),
-            "answer":   t.get("answer_text", ""),
+            "question": t.get("assistant_text", ""),
+            "answer":   t.get("user_text", ""),
             "score":    int(
                 (
                     t.get("confidence_score", 50)
                     + t.get("clarity_score", 50)
-                    + t.get("structure_score", 50)
+                    + t.get("relevance_score", 50)
                 )
                 / 3
             ),
@@ -111,15 +110,11 @@ def get_report(session_id: str):
         for t in turns
     ]
 
-    # Use cached scores if present, otherwise generate + cache
-    scores = session.get("scores")
-    if not scores and transcript:
-        scores = generate_final_report(transcript, session["type"])
-        update_session(session_id, {"scores": scores})
-    scores = scores or {
+    # Generate report from turn rows; interviews table has no dedicated scores column.
+    scores = generate_final_report(transcript, session["type"]) if transcript else {
         "confidence":   60,
         "clarity":      60,
-        "structure":    60,
+        "relevance":    60,
         "overall":      60,
         "highlights":   [],
         "improvements": [],
@@ -127,7 +122,7 @@ def get_report(session_id: str):
 
     # Compute duration in seconds
     duration = None
-    started = session.get("started_at", "")
+    started = session.get("created_at", "")
     ended = session.get("ended_at", "")
     if started and ended:
         s = datetime.fromisoformat(started.replace("Z", ""))
@@ -144,7 +139,7 @@ def get_report(session_id: str):
         "scores": {
             "confidence": scores.get("confidence", 60),
             "clarity":    scores.get("clarity", 60),
-            "structure":  scores.get("structure", 60),
+            "relevance":  scores.get("relevance", scores.get("structure", 60)),
             "overall":    scores.get("overall", 60),
         },
         "highlights":   scores.get("highlights", []),
